@@ -13,6 +13,13 @@ const startBtn = $('start');
 const stopBtn = $('stop');
 const statusEl = $('status');
 
+// The Untangle button is created here, so the HTML does not need to change.
+const untangleBtn = document.createElement('button');
+untangleBtn.type = 'button';
+untangleBtn.textContent = 'Untangle';
+untangleBtn.disabled = true;
+stopBtn.after(untangleBtn);
+
 const STOP_REASONS = {
   exhausted: 'no new links left',
   depth: 'depth limit reached',
@@ -103,6 +110,7 @@ form.addEventListener('submit', async (event) => {
   nodeLayer.selectAll('*').remove();
   startBtn.disabled = true;
   stopBtn.disabled = false;
+  untangleBtn.disabled = true;
   setStatus('Starting crawl…');
 
   try {
@@ -136,7 +144,18 @@ form.addEventListener('submit', async (event) => {
   } finally {
     startBtn.disabled = false;
     stopBtn.disabled = true;
+    untangleBtn.disabled = lastLaidOut.length < 3;
   }
+});
+
+untangleBtn.addEventListener('click', () => {
+  untangleBtn.disabled = true;
+  setStatus('Untangling…');
+  // Let the message appear before the browser gets busy.
+  setTimeout(() => {
+    untangle();
+    untangleBtn.disabled = false;
+  }, 30);
 });
 
 function setStatus(message, isError = false) {
@@ -393,6 +412,141 @@ const drag = d3.drag()
     placeNodes();
     drawEdges();
   });
+
+// True if the segments a-b and c-d cross (touching at an end does not count).
+function segmentsCross(a, b, c, d) {
+  const side = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+}
+
+// Number of pairs of unrelated lines that cross, as they are drawn.
+function countCrossings(links) {
+  let count = 0;
+  for (let i = 0; i < links.length; i++) {
+    const l = links[i];
+    for (let j = i + 1; j < links.length; j++) {
+      const m = links[j];
+      if (l.source === m.source || l.source === m.target
+        || l.target === m.source || l.target === m.target) continue;
+      const crosses = l.points.some((p, a) => a > 0
+        && m.points.some((q, b) => b > 0 && segmentsCross(l.points[a - 1], p, m.points[b - 1], q)));
+      if (crosses) count++;
+    }
+  }
+  return count;
+}
+
+// Moves one box at a time (or swaps two) and keeps a change only if it removes crossings
+// or, with the same number of crossings, makes the lines shorter. The start page stays put.
+function improveLayout(items, links, milliseconds) {
+  const incident = new Map(items.map((d) => [d, []]));
+  for (const l of links) {
+    incident.get(l.source).push(l);
+    incident.get(l.target).push(l);
+  }
+  const cost = (own) => {
+    const mine = new Set(own);
+    let total = 0;
+    for (const l of own) {
+      const a = l.source;
+      const b = l.target;
+      total += Math.hypot(a.x - b.x, a.y - b.y) / 1000;
+      for (const m of links) {
+        const c = m.source;
+        const d = m.target;
+        if (a === c || a === d || b === c || b === d) continue;
+        if (segmentsCross(a, b, c, d)) total += mine.has(m) ? 0.5 : 1;
+      }
+    }
+    return total;
+  };
+  const isFree = (n) => items.every((o) => o === n
+    || Math.abs(o.x - n.x) >= (o.w + n.w) / 2 + BOX_GAP
+    || Math.abs(o.y - n.y) >= BOX_H + BOX_GAP);
+
+  const deadline = performance.now() + milliseconds;
+  let improved = true;
+  while (improved && performance.now() < deadline) {
+    improved = false;
+    for (const n of items.slice(1)) {
+      if (performance.now() >= deadline) break;
+      const near = incident.get(n).map((l) => (l.source === n ? l.target : l.source));
+      if (!near.length) continue;
+
+      // Try places around the neighbours and around their common middle.
+      const mid = {
+        x: near.reduce((sum, o) => sum + o.x, 0) / near.length,
+        y: near.reduce((sum, o) => sum + o.y, 0) / near.length,
+      };
+      let current = cost(incident.get(n));
+      for (const centre of [mid, ...near.slice(0, 4)]) {
+        for (let k = 0; k < 6; k++) {
+          const from = { x: n.x, y: n.y };
+          n.x = centre.x + 130 * Math.cos((k * Math.PI) / 3);
+          n.y = centre.y + 90 * Math.sin((k * Math.PI) / 3);
+          const next = isFree(n) ? cost(incident.get(n)) : Infinity;
+          if (next < current - 0.01) {
+            current = next;
+            improved = true;
+          } else {
+            Object.assign(n, from);
+          }
+        }
+      }
+
+      // Try swapping places with boxes close to it.
+      const others = items.slice(1)
+        .filter((o) => o !== n)
+        .sort((p, q) => Math.hypot(p.x - n.x, p.y - n.y) - Math.hypot(q.x - n.x, q.y - n.y))
+        .slice(0, 8);
+      for (const o of others) {
+        const both = [...new Set([...incident.get(n), ...incident.get(o)])];
+        const swap = () => {
+          [n.x, o.x] = [o.x, n.x];
+          [n.y, o.y] = [o.y, n.y];
+        };
+        const was = cost(both);
+        swap();
+        if (cost(both) < was - 0.01) improved = true;
+        else swap();
+      }
+    }
+  }
+}
+
+function untangle() {
+  if (lastLaidOut.length < 3) return;
+  const items = lastLaidOut;
+  const before = countCrossings(lastLinks);
+  const old = items.map((d) => ({ x: d.x, y: d.y }));
+
+  const apply = () => {
+    for (const d of items) {
+      d.sx = d.x;
+      d.sy = d.y;
+    }
+    drawEdges();
+  };
+  improveLayout(items, lastLinks, 4000);
+  separate(items, (d) => d.isRoot);
+  apply();
+  const after = countCrossings(lastLinks);
+
+  if (after >= before) {
+    items.forEach((d, i) => Object.assign(d, old[i]));
+    apply();
+    setStatus(`Could not remove any more line crossings (${before} left).`);
+    return;
+  }
+  // Pin everything, so that collapsing a branch does not tangle the map again.
+  for (const d of items) {
+    d.pinned = true;
+    positions.set(d.data.url, { x: d.x, y: d.y, pinned: true });
+  }
+  placeNodes();
+  fitView();
+  setStatus(`Untangled: line crossings went from ${before} to ${after}. Click again to try for more.`);
+}
 
 function render(fitAfter) {
   if (!currentNodes || !currentStart) return;
