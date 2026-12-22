@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wiki Map</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+</head>
+<body>
+  <header>
+    <form id="crawl-form">
+      <input id="url" type="text" required
+             placeholder="https://en.wikipedia.org/wiki/Mind_map"
+             value="https://en.wikipedia.org/wiki/Mind_map">
+      <label><input id="limit-depth" type="checkbox" checked> Limit depth</label>
+      <label>Depth <input id="depth" type="number" min="0" max="10" value="2"></label>
+      <label><input id="limit-pages" type="checkbox" checked> Limit pages</label>
+      <label>Max pages <input id="max-pages" type="number" min="1" max="5000" value="40"></label>
+      <label>Links per page <input id="links-per-page" type="number" min="1" max="100" value="10"></label>
+      <label><input id="same-site" type="checkbox" checked> Same site only</label>
+      <button id="start" type="submit">Start</button>
+      <button id="stop" type="button" disabled>Stop</button>
+    </form>
+    <div id="status">Enter a page address and press Start.</div>
+    <div class="hint">Click a box to collapse/expand · click its text to open the page · scroll to zoom · drag to pan · lines = links between pages</div>
+  </header>
+  <svg id="map"></svg>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,136 @@
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: #f7f8fa;
+  color: #1d2330;
+}
+
+header {
+  padding: 10px 14px;
+  background: #fff;
+  border-bottom: 1px solid #dde1e8;
+}
+
+form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+#url {
+  flex: 1 1 360px;
+  padding: 7px 9px;
+  font-size: 14px;
+  border: 1px solid #b9c0cc;
+  border-radius: 6px;
+}
+
+label {
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+input[type="number"] {
+  width: 70px;
+  padding: 5px;
+  border: 1px solid #b9c0cc;
+  border-radius: 6px;
+}
+
+button {
+  padding: 7px 14px;
+  font-size: 14px;
+  border: none;
+  border-radius: 6px;
+  background: #2b6cb0;
+  color: #fff;
+  cursor: pointer;
+}
+
+button:disabled {
+  background: #a0aec0;
+  cursor: not-allowed;
+}
+
+#stop { background: #c05621; }
+
+#status {
+  margin-top: 8px;
+  font-size: 13px;
+  color: #4a5568;
+  word-break: break-all;
+}
+
+#status.error { color: #c53030; }
+
+.hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #718096;
+}
+
+#map {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.edge {
+  fill: none;
+  stroke: #2f6f5e;
+  stroke-width: 1.6px;
+  stroke-linejoin: round;
+}
+
+.node { cursor: grab; }
+
+.node:active { cursor: grabbing; }
+
+.node rect {
+  stroke: none;
+  transition: stroke-width 0.1s;
+}
+
+.node rect.collapsed {
+  stroke: #1d2330;
+  stroke-width: 1.8px;
+  stroke-dasharray: 4 3;
+}
+
+.node rect.failed {
+  stroke: #c0392b;
+  stroke-width: 2px;
+}
+
+.node text {
+  font-size: 13px;
+  fill: #1d2330;
+  pointer-events: all;
+}
+
+.node a text:hover {
+  text-decoration: underline;
+  fill: #2b6cb0;
+}
+
+.node text.root-text {
+  font-size: 16px;
+  font-weight: 700;
+  fill: #ffffff;
+}
+
+.node text.unexpanded {
+  fill: #5f6b7d;
+  font-style: italic;
+}
