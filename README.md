@@ -5,6 +5,9 @@ then draws the result as an interactive mind map.
 
 Runs entirely in the browser, so it can be published with GitHub Pages.
 
+Url:
+[https://ja1pr.github.io/Wiki_map/]
+
 ## Usage
 
 1. Paste a page address (Wikipedia or any other site).
