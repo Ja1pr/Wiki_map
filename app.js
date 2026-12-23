@@ -36,6 +36,7 @@ const LINK_DISTANCE = 120;
 const TICKS = 300;       // simulation steps per redraw
 const BOX_GAP = 20;      // minimum free space between two boxes, so lines fit between them
 const CLEARANCE = 6;     // how far lines stay away from boxes they pass
+const CELL = 150;          // size of the grid cells used to find boxes near a line
 const BEND_RADIUS = 6;   // rounding of the corners where a line goes around a box
 
 // Pastel palette like a hand-drawn mind map: depth 1 salmon, 2 mint, 3 lavender, deeper peach.
@@ -61,6 +62,9 @@ let lastLaidOut = [];      // positioned nodes from the last render, used to fit
 const positions = new Map(); // url -> {x, y, pinned}, so the layout stays put between redraws
 let lastLinks = [];
 let dragging = false;
+let crawling = false;
+let routeFrame = 0;
+let finishRouting = () => {}; // bends all remaining lines immediately
 let renderCost = 0;        // ms taken by the last redraw, used to slow down live updates
 const collapsed = new Set();
 let renderQueued = false;
@@ -112,6 +116,8 @@ form.addEventListener('submit', async (event) => {
   stopBtn.disabled = false;
   untangleBtn.disabled = true;
   setStatus('Starting crawl…');
+  crawling = true;
+  cancelAnimationFrame(routeFrame);
 
   try {
     const result = await crawl({
@@ -130,6 +136,7 @@ form.addEventListener('submit', async (event) => {
     });
 
     currentNodes = result.nodes;
+    crawling = false;
     render(true);
     const root = result.nodes.get(start);
     if (root.error) {
@@ -142,6 +149,7 @@ form.addEventListener('submit', async (event) => {
   } catch (err) {
     setStatus(err.message, true);
   } finally {
+    crawling = false;
     startBtn.disabled = false;
     stopBtn.disabled = true;
     untangleBtn.disabled = lastLaidOut.length < 3;
@@ -280,15 +288,42 @@ function obstacle(d) {
   return { d, x0: d.sx - hw, x1: d.sx + hw, y0: d.sy - hh, y1: d.sy + hh };
 }
 
-function firstBlocker(p, q, boxes, a, b) {
+// Sorts boxes into square cells, so a line is only checked against the boxes near it.
+function indexBoxes(list) {
+  const cells = new Map();
+  for (const r of list) {
+    for (let cx = Math.floor(r.x0 / CELL); cx <= Math.floor(r.x1 / CELL); cx++) {
+      for (let cy = Math.floor(r.y0 / CELL); cy <= Math.floor(r.y1 / CELL); cy++) {
+        const key = `${cx},${cy}`;
+        if (!cells.has(key)) cells.set(key, []);
+        cells.get(key).push(r);
+      }
+    }
+  }
+  return cells;
+}
+
+// The first box the segment p-q runs into, other than its two end boxes a and b.
+function firstBlocker(p, q, cells, a, b) {
   let best = null;
   let bestT = Infinity;
-  for (const r of boxes) {
-    if (r.d === a || r.d === b) continue;
-    const t = hitTime(p, q, r);
-    if (t !== null && t < bestT) {
-      best = r;
-      bestT = t;
+  const left = Math.min(p.x, q.x);
+  const right = Math.max(p.x, q.x);
+  const slope = right > left ? (q.y - p.y) / (q.x - p.x) : 0;
+  // Walk the columns of cells under the segment and look only at the rows it passes.
+  for (let cx = Math.floor(left / CELL); cx <= Math.floor(right / CELL); cx++) {
+    const y0 = right > left ? p.y + (Math.max(left, cx * CELL) - p.x) * slope : p.y;
+    const y1 = right > left ? p.y + (Math.min(right, (cx + 1) * CELL) - p.x) * slope : q.y;
+    const last = Math.floor(Math.max(y0, y1) / CELL);
+    for (let cy = Math.floor(Math.min(y0, y1) / CELL); cy <= last; cy++) {
+      for (const r of cells.get(`${cx},${cy}`) || []) {
+        if (r.d === a || r.d === b) continue;
+        const t = hitTime(p, q, r);
+        if (t !== null && t < bestT) {
+          best = r;
+          bestT = t;
+        }
+      }
     }
   }
   return best;
@@ -364,21 +399,57 @@ function pathData(points) {
   return `${d} L${last.x},${last.y}`;
 }
 
-// Recomputes the lines. With "moved", only those touching or crossing that box are redone.
+// Draws the lines. With "moved", only those touching or crossing that box are redone.
+// Otherwise all lines appear straight at once and are then bent around the boxes in
+// short slices, so the page keeps responding even with thousands of lines.
 function drawEdges(moved) {
-  const boxes = lastLaidOut.map(obstacle);
-  const movedBox = moved ? [obstacle(moved)] : null;
-  edgeLayer.selectAll('path.edge')
+  const paths = edgeLayer.selectAll('path.edge')
     .data(lastLinks, (l) => l.key)
     .join('path')
-    .attr('class', 'edge')
-    .each(function (l) {
-      const stale = !moved || !l.points || l.source === moved || l.target === moved
+    .attr('class', 'edge');
+  const boxes = indexBoxes(lastLaidOut.map(obstacle));
+
+  if (moved) {
+    const movedBox = indexBoxes([obstacle(moved)]);
+    paths.each(function (l) {
+      const stale = l.source === moved || l.target === moved
         || l.points.some((p, i) => i > 0 && firstBlocker(l.points[i - 1], p, movedBox));
       if (!stale) return;
       l.points = route(l.source, l.target, boxes);
       d3.select(this).attr('d', pathData(l.points));
     });
+    return;
+  }
+
+  paths.attr('d', (l) => {
+    l.points = [{ x: l.source.sx, y: l.source.sy }, { x: l.target.sx, y: l.target.sy }];
+    return pathData(l.points);
+  });
+  cancelAnimationFrame(routeFrame);
+  finishRouting = () => {};
+  // While crawling the map changes all the time, so the bending waits until the end.
+  if (crawling) return;
+
+  const todo = paths.nodes();
+  let next = 0;
+  const work = (milliseconds) => {
+    const end = performance.now() + milliseconds;
+    while (next < todo.length && performance.now() < end) {
+      const path = todo[next++];
+      const l = d3.select(path).datum();
+      l.points = route(l.source, l.target, boxes);
+      path.setAttribute('d', pathData(l.points));
+    }
+  };
+  const slice = () => {
+    work(12);
+    if (next < todo.length) routeFrame = requestAnimationFrame(slice);
+  };
+  finishRouting = () => {
+    cancelAnimationFrame(routeFrame);
+    work(Infinity);
+  };
+  slice();
 }
 
 function placeNodes() {
@@ -517,6 +588,7 @@ function improveLayout(items, links, milliseconds) {
 function untangle() {
   if (lastLaidOut.length < 3) return;
   const items = lastLaidOut;
+  finishRouting();
   const before = countCrossings(lastLinks);
   const old = items.map((d) => ({ x: d.x, y: d.y }));
 
@@ -530,6 +602,7 @@ function untangle() {
   improveLayout(items, lastLinks, 4000);
   separate(items, (d) => d.isRoot);
   apply();
+  finishRouting();
   const after = countCrossings(lastLinks);
 
   if (after >= before) {
@@ -613,7 +686,10 @@ function render(fitAfter) {
     .force('gravityX', d3.forceX(0).strength(GRAVITY))
     .force('gravityY', d3.forceY(0).strength(GRAVITY))
     .stop();
-  for (let i = 0; i < TICKS; i++) sim.tick();
+  // Big maps get fewer steps; they start from the previous positions anyway.
+  const ticks = Math.round(Math.max(60, TICKS * Math.min(1, 150 / items.length)));
+  sim.alphaDecay(1 - 0.001 ** (1 / ticks));
+  for (let i = 0; i < ticks; i++) sim.tick();
 
   separate(items, (d) => d.isRoot || d.pinned);
 
